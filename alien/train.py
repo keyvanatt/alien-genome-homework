@@ -61,3 +61,128 @@ def amino_acid_accuracy(logits: torch.Tensor, targets: torch.Tensor, amino_acid_
 
 
 # Write your training script here (see Part 3 of the handout).
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device",default="cuda")
+    parser.add_argument("--seed",type=int,default=42)
+    parser.add_argument("--n_steps",type=int,default=1000)
+    parser.add_argument("--batch_size",type=int,default=512)
+    parser.add_argument("--d_model", type=int, default=128)
+    parser.add_argument("--n_layers", type=int, default=1)
+    parser.add_argument("--n_heads", type=int, default=4)
+    parser.add_argument("--d_mlp", type=int, default=512)
+    parser.add_argument("--attn_window", type=int, default=0,help="0: each codon attends to itself and all previous codons; w > 0: to itself and the w - 1 previous ones")
+    parser.add_argument("--rope_base", type=float, default=10000.0)
+    parser.add_argument("--run_name",default=str(time.time()))
+    parser.add_argument("--lr",type=float, default=1e-5)
+    parser.add_argument("--fixed_batch_size",type=int, default=2000)
+    parser.add_argument("--K", type=int,default=100)
+
+    args = parser.parse_args()
+
+    train_lines = load_split("train")
+    valid_lines = load_split("valid")
+
+    codon_length = find_codon_length(train_lines)
+    vocabulary = build_vocabulary(train_lines,codon_length)
+
+    train_data = encode(train_lines,vocabulary,codon_length)
+    valid_data = encode(valid_lines,vocabulary,codon_length)
+
+    device = args.device
+    seed = args.seed 
+
+    torch.manual_seed(seed)
+
+    generator = torch.Generator("cpu")
+    generator = generator.manual_seed(seed)
+
+    config = ModelConfig(vocab_size=len(vocabulary),
+                         d_model=args.d_model, 
+                         n_layers=args.n_layers,
+                         n_heads=args.n_heads,
+                         d_mlp=args.d_mlp,
+                         attn_window=args.attn_window,
+                         rope_base=args.rope_base)
+
+    folder = os.path.join("runs", args.run_name)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "args.json"), "w") as f:
+        json.dump(vars(args), f, indent=2)
+
+    transformer = TransformerLM(config).to(device)
+
+    optimizer = torch.optim.AdamW(transformer.parameters(),lr=args.lr,)
+
+    transformer.train()
+    best_val_acc = 0
+
+    train_losses = []
+    val_losses = []
+    val_accuracies = []
+    fixed_losses = []
+    fixed_accuracies = []
+    
+    x_fixed, y_fixed = get_batch(data=train_data,batch_size=args.fixed_batch_size,generator=generator)
+    x_fixed = x_fixed.to(device)
+    y_fixed = y_fixed.to(device)
+
+    x_val = valid_data[:,:-1].to(device)
+    y_val = valid_data[:,1:].to(device)
+
+    for step in range(args.n_steps):
+        x,y = get_batch(data=train_data,batch_size=args.batch_size,generator=generator)
+        x = x.to(device)
+        y = y.to(device)
+
+        logits = transformer(x)
+        optimizer.zero_grad()
+        loss = cross_entropy(logits[:,1:].reshape(-1, len(vocabulary)), y[:,1:].reshape(-1))
+        loss.backward()
+        optimizer.step()
+        train_losses.append(loss.detach().cpu().item())
+
+        if step % args.K == 0:
+            with torch.no_grad():
+
+                logits_val = transformer(x_val)
+                loss_val = cross_entropy(logits_val[:,1:].reshape(-1, len(vocabulary)), y_val[:,1:].reshape(-1)).cpu().item()
+                acc_val = torch.mean((torch.argmax(logits_val[:,1:],dim=2) == y_val[:,1:]).float()).cpu().item()
+                val_losses.append(loss_val)
+                val_accuracies.append(acc_val)
+                print("Validation at step",step)
+                print("CE:",loss_val)
+                print("Accuracy:",acc_val) 
+
+                logits_fixed = transformer(x_fixed)
+                loss_fixed = cross_entropy(logits_fixed[:,1:].reshape(-1, len(vocabulary)), y_fixed[:,1:].reshape(-1)).cpu().item()
+                acc_fixed = torch.mean((torch.argmax(logits_fixed[:,1:],dim=2) == y_fixed[:,1:]).float()).cpu().item()
+                fixed_losses.append(loss_fixed)
+                fixed_accuracies.append(acc_fixed)
+                print("On fixed batch at step",step)
+                print("CE:",loss_fixed)
+                print("Accuracy:",acc_fixed) 
+
+
+                subfolder = os.path.join(folder, str(step))
+                save_checkpoint(transformer,subfolder,step,vocabulary)
+
+                losses = {"train":train_losses,"validation":val_losses,"fixed_batch":fixed_losses}
+                accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies}
+
+                with open(os.path.join(subfolder, "losses.json"), "w") as f:
+                    json.dump(losses, f, indent=2)
+                with open(os.path.join(subfolder, "accuracies.json"), "w") as f:
+                            json.dump(accuracies, f, indent=2)
+
+
+    subfolder = os.path.join(folder, str(args.n_steps))
+    save_checkpoint(transformer,subfolder,args.n_steps,vocabulary)
+
+    losses = {"train":train_losses,"validation":val_losses,"fixed_batch":fixed_losses}
+    accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies}
+
+    with open(os.path.join(subfolder, "losses.json"), "w") as f:
+        json.dump(losses, f, indent=2)
+    with open(os.path.join(subfolder, "accuracies.json"), "w") as f:
+                json.dump(accuracies, f, indent=2)
