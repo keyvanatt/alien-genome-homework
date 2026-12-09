@@ -73,10 +73,14 @@ if __name__ == "__main__":
     parser.add_argument("--d_mlp", type=int, default=512)
     parser.add_argument("--attn_window", type=int, default=0,help="0: each codon attends to itself and all previous codons; w > 0: to itself and the w - 1 previous ones")
     parser.add_argument("--rope_base", type=float, default=10000.0)
-    parser.add_argument("--run_name",default=str(time.time()))
+    parser.add_argument("--run_name",default=str(int(time.time())))
     parser.add_argument("--lr",type=float, default=1e-5)
     parser.add_argument("--fixed_batch_size",type=int, default=2000)
     parser.add_argument("--K", type=int,default=100)
+    parser.add_argument("--weight_decay",type=float, default=1e-2)
+    parser.add_argument("--decay_norms",default=False, action="store_true")
+    parser.add_argument("--scheduler",default=False, action="store_true")
+
 
     args = parser.parse_args()
 
@@ -112,7 +116,22 @@ if __name__ == "__main__":
 
     transformer = TransformerLM(config).to(device)
 
-    optimizer = torch.optim.AdamW(transformer.parameters(),lr=args.lr,)
+
+    if not args.decay_norms:
+        no_decay = [p for name,p in transformer.named_parameters() if "norm" in name]
+        decay = [p for name,p in transformer.named_parameters() if "norm" not in name]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params":decay, "weight_decay":args.weight_decay},
+                {"params":no_decay,"weight_decay":0.0}
+            ]
+            ,lr=args.lr)
+    else:
+         optimizer=torch.optim.AdamW(transformer.parameters(),weight_decay=args.weight_decay,lr=args.lr)
+
+    if args.scheduler:
+        scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1/200, end_factor=1.0, total_iters=200)
+
 
     transformer.train()
     best_val_acc = 0
@@ -130,6 +149,11 @@ if __name__ == "__main__":
     x_val = valid_data[:,:-1].to(device)
     y_val = valid_data[:,1:].to(device)
 
+    print("Starting run", args.run_name ,"with", count_parameters(transformer),"parameters")
+    print("Train shape:", tuple(train_data.shape) )
+    print("Validation shape:",tuple(valid_data.shape))
+    print("Number of epoch is approx : ", args.n_steps * args.batch_size / len(train_data))
+
     for step in range(args.n_steps):
         x,y = get_batch(data=train_data,batch_size=args.batch_size,generator=generator)
         x = x.to(device)
@@ -140,6 +164,8 @@ if __name__ == "__main__":
         loss = cross_entropy(logits[:,1:].reshape(-1, len(vocabulary)), y[:,1:].reshape(-1))
         loss.backward()
         optimizer.step()
+        if args.scheduler:
+             scheduler.step()
         train_losses.append(loss.detach().cpu().item())
 
         if step % args.K == 0:
