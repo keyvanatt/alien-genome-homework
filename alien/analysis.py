@@ -12,7 +12,20 @@ def find_synonyms(vectors: np.ndarray) -> list[tuple[int, int]]:
     vectors has shape (n, d), with one row per codon (for example rows of the embedding matrix). Returns the
     sorted list of pairs (i, j) with i < j such that j is the most similar row to i and i is the most similar row
     to j (a row is never compared with itself)."""
-    raise NotImplementedError
+    n,d = vectors.shape
+    centered_vectors = vectors - np.mean(vectors,axis=0)
+
+    cosines_similarites = centered_vectors @ centered_vectors.T / (np.linalg.norm(centered_vectors,axis=1,keepdims=True)*np.linalg.norm(centered_vectors,axis=1,keepdims=True).T)
+    np.fill_diagonal(cosines_similarites,-np.inf) 
+    nn = np.argmax(cosines_similarites,axis=1)
+    synonyms = []
+    for i in range(n):
+        j = nn[i].item()
+        if i < j  and nn[j] == i:
+            synonyms.append((i,j))
+    return synonyms
+
+
 
 
 def fourier_energy(rows: np.ndarray) -> np.ndarray:
