@@ -1,0 +1,23 @@
+{
+  "device": "cuda",
+  "seed": 42,
+  "n_steps": 8000,
+  "batch_size": 512,
+  "d_model": 16,
+  "n_layers": 1,
+  "n_heads": 4,
+  "d_mlp": 512,
+  "attn_window": 2,
+  "rope_base": 10000.0,
+  "run_name": "1796992337",
+  "lr": 0.001,
+  "fixed_batch_size": 2000,
+  "K": 100,
+  "weight_decay": 2.0,
+  "decay_norms": false,
+  "scheduler": false,
+  "scheduler_plateau": true,
+  "amino_acid_accuracy": true,
+  "beta1": 0.9,
+  "beta2": 0.999
+}

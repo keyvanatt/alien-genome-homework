@@ -80,6 +80,12 @@ if __name__ == "__main__":
     parser.add_argument("--weight_decay",type=float, default=1e-2)
     parser.add_argument("--decay_norms",default=False, action="store_true")
     parser.add_argument("--scheduler",default=False, action="store_true")
+    parser.add_argument("--scheduler_plateau",default=False, action="store_true")
+
+    parser.add_argument("--amino_acid_accuracy",default=False, action="store_true")
+    parser.add_argument("--beta1",default=0.9,type=float)
+    parser.add_argument("--beta2",default=0.999,type=float)
+
 
 
     args = parser.parse_args()
@@ -125,12 +131,17 @@ if __name__ == "__main__":
                 {"params":decay, "weight_decay":args.weight_decay},
                 {"params":no_decay,"weight_decay":0.0}
             ]
-            ,lr=args.lr)
+            ,lr=args.lr,betas=(args.beta1,args.beta2))
     else:
-         optimizer=torch.optim.AdamW(transformer.parameters(),weight_decay=args.weight_decay,lr=args.lr)
+         optimizer=torch.optim.AdamW(transformer.parameters(),weight_decay=args.weight_decay,lr=args.lr,betas=(args.beta1,args.beta2))
 
     if args.scheduler:
         scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1/200, end_factor=1.0, total_iters=200)
+    if args.scheduler_plateau:
+        warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1/200, end_factor=1.0, total_iters=200)
+        plateau = torch.optim.lr_scheduler.ConstantLR(optimizer, factor=1.0, total_iters=1)   # garde le lr tel quel
+        decay = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=1/200, total_iters=3000)
+        scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, schedulers=[warmup, plateau, decay], milestones=[200, 5000])
 
 
     transformer.train()
@@ -139,8 +150,11 @@ if __name__ == "__main__":
     train_losses = []
     val_losses = []
     val_accuracies = []
+    val_aa_accuracies = []
     fixed_losses = []
     fixed_accuracies = []
+    fixed_aa_accuracies = []
+    
     
     x_fixed, y_fixed = get_batch(data=train_data,batch_size=args.fixed_batch_size,generator=generator)
     x_fixed = x_fixed.to(device)
@@ -154,6 +168,12 @@ if __name__ == "__main__":
     print("Validation shape:",tuple(valid_data.shape))
     print("Number of epoch is approx : ", args.n_steps * args.batch_size / len(train_data))
 
+
+    if args.amino_acid_accuracy:
+        amino_acid_of = torch.tensor(json.load(open("amino_acid_of.json")),dtype=torch.int, device=device)
+        assert len(amino_acid_of) == len(vocabulary)
+
+
     for step in range(args.n_steps):
         x,y = get_batch(data=train_data,batch_size=args.batch_size,generator=generator)
         x = x.to(device)
@@ -164,21 +184,26 @@ if __name__ == "__main__":
         loss = cross_entropy(logits[:,1:].reshape(-1, len(vocabulary)), y[:,1:].reshape(-1))
         loss.backward()
         optimizer.step()
-        if args.scheduler:
-             scheduler.step()
+        if args.scheduler or args.scheduler_plateau:
+            scheduler.step()   # pyright: ignore[reportPossiblyUnboundVariable]
         train_losses.append(loss.detach().cpu().item())
 
-        if step % args.K == 0:
+        if step % args.K == 0 or step == args.n_steps-1:
             with torch.no_grad():
 
                 logits_val = transformer(x_val)
                 loss_val = cross_entropy(logits_val[:,1:].reshape(-1, len(vocabulary)), y_val[:,1:].reshape(-1)).cpu().item()
                 acc_val = torch.mean((torch.argmax(logits_val[:,1:],dim=2) == y_val[:,1:]).float()).cpu().item()
+
                 val_losses.append(loss_val)
                 val_accuracies.append(acc_val)
                 print("Validation at step",step)
                 print("CE:",loss_val)
                 print("Accuracy:",acc_val) 
+                if args.amino_acid_accuracy:
+                    acc_AA_val = amino_acid_accuracy(logits_val[:,1:].reshape(-1, len(vocabulary)), y_val[:,1:].reshape(-1),amino_acid_of)
+                    val_aa_accuracies.append(acc_AA_val)
+                    print("Amino Acid Accuracy:",acc_AA_val)
 
                 logits_fixed = transformer(x_fixed)
                 loss_fixed = cross_entropy(logits_fixed[:,1:].reshape(-1, len(vocabulary)), y_fixed[:,1:].reshape(-1)).cpu().item()
@@ -188,27 +213,24 @@ if __name__ == "__main__":
                 print("On fixed batch at step",step)
                 print("CE:",loss_fixed)
                 print("Accuracy:",acc_fixed) 
+                if args.amino_acid_accuracy:
+                    acc_AA_fixed = amino_acid_accuracy(logits_fixed[:,1:].reshape(-1, len(vocabulary)), y_fixed[:,1:].reshape(-1),amino_acid_of)
+                    fixed_aa_accuracies.append(acc_AA_fixed)
+                    print("Amino Acid Accuracy:",acc_AA_fixed)
 
 
                 subfolder = os.path.join(folder, str(step))
                 save_checkpoint(transformer,subfolder,step,vocabulary)
 
                 losses = {"train":train_losses,"validation":val_losses,"fixed_batch":fixed_losses}
-                accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies}
+
+                if args.amino_acid_accuracy:
+                    accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies,
+                                  "aa_validation":val_aa_accuracies, "aa_fixed_batch":fixed_aa_accuracies}
+                else:
+                    accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies}
 
                 with open(os.path.join(subfolder, "losses.json"), "w") as f:
                     json.dump(losses, f, indent=2)
                 with open(os.path.join(subfolder, "accuracies.json"), "w") as f:
                             json.dump(accuracies, f, indent=2)
-
-
-    subfolder = os.path.join(folder, str(args.n_steps))
-    save_checkpoint(transformer,subfolder,args.n_steps,vocabulary)
-
-    losses = {"train":train_losses,"validation":val_losses,"fixed_batch":fixed_losses}
-    accuracies = {"validation":val_accuracies,"fixed_batch":fixed_accuracies}
-
-    with open(os.path.join(subfolder, "losses.json"), "w") as f:
-        json.dump(losses, f, indent=2)
-    with open(os.path.join(subfolder, "accuracies.json"), "w") as f:
-                json.dump(accuracies, f, indent=2)
