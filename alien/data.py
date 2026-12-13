@@ -25,28 +25,17 @@ def find_codon_length(lines: list[str]) -> int:
     same length (at most 10 letters), that the codons in use are at most a tenth of all the strings of that length
     that the alphabet allows, and that the corpus holds at least a few thousand codons."""
 
-    possible_lenghts = list(range(2,11))
-    alphabet =  set().union(*lines)
-    for line in lines:
-        i = 0
-        while i < len(possible_lenghts):
-            lenght = possible_lenghts[i]
-            if len(line) % lenght != 0:
-                possible_lenghts.remove(lenght)
-            else:
-                i+=1
-    i = 0
-    while i < len(possible_lenghts):
-        lenght = possible_lenghts[i]
-        condons_in_use = set()
-        for line in lines:
-            condons_in_use.update(split_into_codons(line,lenght))
-        if len(condons_in_use) > len(alphabet)**lenght/10:
-            possible_lenghts.remove(lenght)
-        else:
-            i+=1
-#TODO : to improve
-    return possible_lenghts[0]
+    alphabet = set().union(*lines)
+    n_codons = {}  # candidate length -> number of distinct codons
+    for length in range(2,11):
+        if any(len(line) % length != 0 for line in lines):
+            continue
+        n = len(build_vocabulary(lines,length))
+        if n <= len(alphabet)**length/10:
+            n_codons[length] = n
+
+    return min(n_codons,key=n_codons.get)
+
 
 def split_into_codons(line: str, codon_length: int) -> list[str]:
     """The codons of one line, in order."""
