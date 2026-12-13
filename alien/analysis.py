@@ -56,23 +56,16 @@ def find_rule(sequences: np.ndarray, p: int) -> tuple[int, int, int]:
     sequence follows. sequences has shape (n, T) and holds integers mod p. You may assume that the rule exists and
     is unique."""
 
-    N,T = sequences.shape
+    sequences = sequences.astype(np.int64) 
+    equations = np.stack([sequences[:,1:-1],sequences[:,:-2],sequences[:,2:]],axis=-1).reshape(-1,3)
+    x1,x2,y = equations[0]
 
-    triplet_n_t = [(0,2),(1,2),(2,2)]
-    triplet_x = np.array([[sequences[n,t-1],sequences[n,t-2], 1] for (n,t) in triplet_n_t],dtype=int)
+    a,b = np.divmod(np.arange(p*p),p)  # all the pairs (a,b)
+    for d1,d2,dy in equations - equations[0]:
+        keep = (a*d1 + b*d2 - dy) % p == 0
+        a,b = a[keep],b[keep]
+        if len(a) == 1:
+            break
 
-
-    #pow(np.linalg.det(X),-1,p)
-    while int(round(np.linalg.det(triplet_x))) % p == 0: #on trouve un triplet inversible
-        triplet_n_t = list(zip(np.random.choice(np.arange(N),3),np.random.choice(np.arange(2,T),3)))
-        triplet_x = np.array([[sequences[n,t-1],sequences[n,t-2],1] for (n,t) in triplet_n_t],dtype=int)
-
-    a_b_c = pow(int(round(np.linalg.det(triplet_x))),-1,p)*np.array([[(-1)**(i+j)*
-                                                                     int(round(np.linalg.det(np.delete(np.delete(triplet_x,j,axis=1),i,axis=0)))) 
-                                                                     for i in range(3)] for j in range(3)])@np.array([[sequences[n,t]] for (n,t) in triplet_n_t])
-    a_b_c = a_b_c.squeeze()
-    a,b,c = int(a_b_c[0]%p),int(a_b_c[1]%p),int(a_b_c[2]%p)
-
-    assert np.all(sequences[:,2:] % p == (a*sequences[:,1:-1] + b*sequences[:,:-2] + c) % p)
-    return a,b,c
-
+    a,b = int(a[0]),int(b[0])
+    return a,b,int((y - a*x1 - b*x2) % p)
